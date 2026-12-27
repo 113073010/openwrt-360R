@@ -23,39 +23,52 @@ jobs:
 
       - name: Build image in ubuntu:18.04 container
         run: |
+          : > build-full.log
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/work" \
             -w /work \
             ubuntu:18.04 bash -c '
               set -eo pipefail
+              echo "=== switch apt sources to old-releases (bionic is EOL) ==="
+              sed -i -e "s/archive.ubuntu.com/old-releases.ubuntu.com/g" -e "s/security.ubuntu.com/old-releases.ubuntu.com/g" /etc/apt/sources.list
               export DEBIAN_FRONTEND=noninteractive
               apt-get update
               apt-get install -y build-essential libncurses5-dev libncursesw5-dev gawk git subversion \
                 libssl-dev gettext zlib1g-dev unzip wget file python rsync cpio bzip2 flex \
                 perl patch diffutils time ca-certificates
               echo "=== toolchain check ==="
+              uname -a
               gcc --version | head -1
               python --version
+              df -h /work
               echo "=== feeds update ==="
               ./scripts/feeds update -a
               ./scripts/feeds install -a
               echo "=== apply netis360r config ==="
               cp config_netis360r .config
               make defconfig
+              grep -E "^CONFIG_TARGET_rtkmipsel|netis360r" .config | head -5
               echo "=== starting build ==="
-              make -j$(nproc) 2>&1 | tee /work/build-full.log
+              make -j$(nproc)
               echo "=== built images ==="
-              find bin/targets -name "*.bin" -o -name "*.trx" -o -name "*.itb" -o -name "*.img" | xargs -r ls -lh
-            '
+              find bin/targets -type f \( -name "*.bin" -o -name "*.trx" -o -name "*.img" -o -name "*.itb" \) | xargs -r ls -lh
+            ' 2>&1 | tee -a build-full.log
 
       - name: Show build tail
         if: always()
-        run: |
-          tail -n 200 build-full.log || true
+        run: tail -n 150 build-full.log || true
 
-      - name: Compress build log
+      - name: Publish log to ci-logs branch
         if: always()
-        run: gzip -9 build-full.log || true
+        run: |
+          git config --global user.name "ci-bot"
+          git config --global user.email "ci-bot@users.noreply.github.com"
+          tail -n 4000 build-full.log > build-tail.txt || true
+          gzip -9 -c build-full.log > build-log.gz || true
+          git checkout -B ci-logs
+          git add -f build-tail.txt build-log.gz
+          git commit -m "ci log run ${{ github.run_id }} (${{ github.run_attempt }})" || true
+          git push -f origin ci-logs
 
       - name: Upload firmware and log
         if: always()
@@ -67,6 +80,7 @@ jobs:
             bin/targets/**/*.trx
             bin/targets/**/*.img
             bin/targets/**/*.itb
-            build-full.log.gz
+            build-log.gz
+            build-tail.txt
           if-no-files-found: warn
           compression-level: 0
