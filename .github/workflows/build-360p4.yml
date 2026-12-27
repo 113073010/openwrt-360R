@@ -22,13 +22,15 @@ jobs:
           fetch-depth: 1
 
       - name: Build image in ubuntu:18.04 container
+        id: build
         run: |
           : > build-full.log
+          set -o pipefail
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/work" \
             -w /work \
             ubuntu:18.04 bash -c '
-              set -eo pipefail
+              set -exo pipefail
               echo "=== switch apt sources to old-releases (bionic is EOL) ==="
               sed -i -e "s/archive.ubuntu.com/old-releases.ubuntu.com/g" -e "s/security.ubuntu.com/old-releases.ubuntu.com/g" /etc/apt/sources.list
               export DEBIAN_FRONTEND=noninteractive
@@ -40,35 +42,55 @@ jobs:
               uname -a
               gcc --version | head -1
               python --version
+              pwd && ls -la | head -20
               df -h /work
-              echo "=== feeds update ==="
+              echo "=== FEEDS_START ==="
               ./scripts/feeds update -a
               ./scripts/feeds install -a
-              echo "=== apply netis360r config ==="
+              echo "=== FEEDS_DONE ==="
               cp config_netis360r .config
               make defconfig
-              grep -E "^CONFIG_TARGET_rtkmipsel|netis360r" .config | head -5
-              echo "=== starting build ==="
+              echo "=== CONFIG_CHECK ==="
+              grep -E "^CONFIG_TARGET_rtkmipsel|netis360r|rtl8197f" .config | head -10
+              echo "=== MAKE_START ==="
               make -j$(nproc)
-              echo "=== built images ==="
-              find bin/targets -type f \( -name "*.bin" -o -name "*.trx" -o -name "*.img" -o -name "*.itb" \) | xargs -r ls -lh
+              echo "=== BUILT_FILES ==="
+              find bin/targets -type f \( -name "*.bin" -o -name "*.trx" -o -name "*.img" -o -name "*.itb" \) -exec ls -lh {} \; || true
             ' 2>&1 | tee -a build-full.log
 
       - name: Show build tail
         if: always()
-        run: tail -n 150 build-full.log || true
-
-      - name: Publish log to ci-logs branch
-        if: always()
         run: |
-          git config --global user.name "ci-bot"
-          git config --global user.email "ci-bot@users.noreply.github.com"
-          tail -n 4000 build-full.log > build-tail.txt || true
-          gzip -9 -c build-full.log > build-log.gz || true
-          git checkout -B ci-logs
-          git add -f build-tail.txt build-log.gz
-          git commit -m "ci log run ${{ github.run_id }} (${{ github.run_attempt }})" || true
-          git push -f origin ci-logs
+          echo "--- wc ---"; wc -l build-full.log || true
+          tail -n 120 build-full.log || true
+
+      - name: Publish log tail as commit comment
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, subprocess, os, urllib.request
+          log = ""
+          try:
+              raw = open("build-full.log", "rb").read()
+              log = raw[-55000:].decode("utf-8", "replace")
+          except Exception as e:
+              log = "log read failed: %r" % (e,)
+          body = "build log tail (%d bytes total)\n```\n%s\n```" % (os.path.getsize("build-full.log") if os.path.exists("build-full.log") else -1, log)
+          data = json.dumps({"body": body}).encode()
+          url = "https://api.github.com/repos/%s/commits/%s/comments" % (os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"])
+          req = urllib.request.Request(url, data=data, method="POST", headers={
+              "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+              "Accept": "application/vnd.github+json",
+              "Content-Type": "application/json",
+              "User-Agent": "ci"})
+          try:
+              with urllib.request.urlopen(req) as r:
+                  print("comment posted", r.status)
+          except Exception as e:
+              print("comment failed", repr(e))
+          PY
 
       - name: Upload firmware and log
         if: always()
@@ -80,7 +102,6 @@ jobs:
             bin/targets/**/*.trx
             bin/targets/**/*.img
             bin/targets/**/*.itb
-            build-log.gz
-            build-tail.txt
+            build-full.log
           if-no-files-found: warn
-          compression-level: 0
+          compression-level: 6
