@@ -1,0 +1,72 @@
+name: build-openwrt-360p4
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Build image in ubuntu:18.04 container
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -w /work \
+            ubuntu:18.04 bash -c '
+              set -eo pipefail
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y build-essential libncurses5-dev libncursesw5-dev gawk git subversion \
+                libssl-dev gettext zlib1g-dev unzip wget file python rsync cpio bzip2 flex \
+                perl patch diffutils time ca-certificates
+              echo "=== toolchain check ==="
+              gcc --version | head -1
+              python --version
+              echo "=== feeds update ==="
+              ./scripts/feeds update -a
+              ./scripts/feeds install -a
+              echo "=== apply netis360r config ==="
+              cp config_netis360r .config
+              make defconfig
+              echo "=== starting build ==="
+              make -j$(nproc) 2>&1 | tee /work/build-full.log
+              echo "=== built images ==="
+              find bin/targets -name "*.bin" -o -name "*.trx" -o -name "*.itb" -o -name "*.img" | xargs -r ls -lh
+            '
+
+      - name: Show build tail
+        if: always()
+        run: |
+          tail -n 200 build-full.log || true
+
+      - name: Compress build log
+        if: always()
+        run: gzip -9 build-full.log || true
+
+      - name: Upload firmware and log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-360p4-build
+          path: |
+            bin/targets/**/*.bin
+            bin/targets/**/*.trx
+            bin/targets/**/*.img
+            bin/targets/**/*.itb
+            build-full.log.gz
+          if-no-files-found: warn
+          compression-level: 0
